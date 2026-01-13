@@ -83,19 +83,22 @@ func configureCAN(port string, baudRate int) error {
 }
 
 func processCANMessages(bus canbus.Bus, serverURL string) {
+	expectedCANID := uint32(0x200)
 	for {
 		frame, err := bus.Receive()
 		if err != nil {
 			log.Println("CAN receive error:", err)
 			continue
 		}
-
+		if frame.ID != expectedCANID {
+			continue
+		}
 		frameData, err := decodeCANFrame(frame.Data)
 		if err != nil {
 			log.Println("Decode error:", err)
 			continue
 		}
-
+		log.Printf("Received CAN frame from ID %d: %v\n", frame.ID, frameData)
 		sendCANDataToServer(serverURL, frameData)
 	}
 }
