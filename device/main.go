@@ -2,19 +2,21 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
 	"log"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
-	"go.bug.st/serial"
+	"github.com/notnil/canbus"
 )
 
-const BUF_SIZE = 250
+const (
+	SCALING_FACTOR_LIGHT    = 120000 / 65535 // Scale 0-65535 to 0-120000 lux
+	SCALING_FACTOR_PRESSURE = 600 / 255      // Scale 0-255 to 500-1100 hPa
+)
 
 var client = &http.Client{
 	Timeout: 10 * time.Second,
@@ -23,78 +25,138 @@ var client = &http.Client{
 type SensorData struct {
 	Timestamp       string  `json:"timestamp"`
 	SoilMoisture    int     `json:"soil_moisture"`
-	LightIntensity  int     `json:"light_intensity"`
+	LightIntensity  float32 `json:"light_intensity"`
 	SoilTemperature float32 `json:"soil_temp"`
 	AirTemperature  float32 `json:"air_temp"`
-	AirHumidity     float32 `json:"air_humidity"`
+	AirHumidity     int     `json:"air_humidity"`
 	AirPressure     float32 `json:"air_pressure"`
+}
+
+type CANFrameData struct {
+	SoilMoisture    uint8
+	AirHumidity     uint8
+	LightIntensity  float32
+	SoilTemperature float32
+	AirTemperature  float32
+	AirPressure     float32
 }
 
 func main() {
 	serverFlag := flag.String("s", "http://wyse5070.local:9999/ingest", "Server URL")
-	portFlag := flag.String("p", "/dev/ttyAML6", "UART Port")
-	baudRateFlag := flag.Int("b", 9600, "UART Baud Rate") // Added baud rate flag
-	port := setUARTComms(*portFlag, *baudRateFlag)        // Pass baud rate to setUARTComms
-	buf := make([]byte, BUF_SIZE)
-	defer port.Close()
+	portFlag := flag.String("p", "can0", "CAN Port")
+	baudRateFlag := flag.Int("b", 500000, "CAN Baud Rate")
+	flag.Parse()
+
+	// Configure CAN interface
+	if err := configureCAN(*portFlag, *baudRateFlag); err != nil {
+		log.Fatal("CAN configuration failed:", err)
+	}
+
+	bus, err := canbus.DialSocketCAN(*portFlag)
+	if err != nil {
+		log.Fatal("Error connecting to CAN bus:", err)
+	}
+	defer bus.Close()
+
+	// Start CAN message processing
+	processCANMessages(bus, *serverFlag)
+}
+
+func configureCAN(port string, baudRate int) error {
+	if err := canbus.SetInterfaceDown(port); err != nil {
+		return err
+	}
+
+	br := uint32(baudRate)
+	rst := uint32(1000)
+	txq := 1024
+
+	if err := canbus.ConfigureLinuxCANInterface(port, canbus.LinuxCANInterfaceOptions{
+		Bitrate:    &br,
+		RestartMs:  &rst,
+		TxQueueLen: &txq,
+	}); err != nil {
+		return err
+	}
+
+	return canbus.SetInterfaceUp(port)
+}
+
+func processCANMessages(bus canbus.Bus, serverURL string) {
 	for {
-		n, err := port.Read(buf)
+		frame, err := bus.Receive()
 		if err != nil {
-			log.Println("Error reading from UART:", err)
-			continue // Continue loop instead of exiting on error
+			log.Println("CAN receive error:", err)
+			continue
 		}
-		if n > 0 {
-			sendUARTDataToServer(*serverFlag, buf[:n]) // Send only the read bytes
+
+		frameData, err := decodeCANFrame(frame.Data)
+		if err != nil {
+			log.Println("Decode error:", err)
+			continue
 		}
+
+		sendCANDataToServer(serverURL, frameData)
 	}
 }
 
-func setUARTComms(portStr string, baudRate int) serial.Port {
-	mode := &serial.Mode{
-		BaudRate: baudRate,
-	}
-	port, err := serial.Open(portStr, mode)
-	if err != nil {
-		log.Fatal(err)
-	}
-	return port
-}
-
-func sendUARTDataToServer(addressStr string, data []byte) {
-	dataSplitted := strings.Split(string(data), ",")
-	soilMoisture, err1 := strconv.Atoi(dataSplitted[0])
-	lightIntensity, err2 := strconv.Atoi(dataSplitted[1])
-	soilTemp, err3 := strconv.ParseFloat(dataSplitted[2], 0)
-	airTemp, err4 := strconv.ParseFloat(dataSplitted[3], 0)
-	airHum, err5 := strconv.ParseFloat(dataSplitted[4], 0)
-	airPressure, err6 := strconv.ParseFloat(dataSplitted[5], 0)
-
-	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
-		log.Fatal("Unable to convert data into appropriate type: ", err)
+func decodeCANFrame(data [8]byte) (CANFrameData, error) {
+	// Verify frame length
+	if len(data) != 8 {
+		return CANFrameData{}, errors.New("invalid CAN frame length")
 	}
 
-	ts := string(time.Now().Format(time.RFC3339))
+	// Decode values according to your specification
+	soilMoisture := data[0]
+	airHumidity := data[1]
 
-	dataToSend := SensorData{
-		Timestamp:       ts,
+	// Temperatures (16-bit, little-endian, 0.01°C resolution)
+	soilTemp := float32(int16(binary.LittleEndian.Uint16(data[2:4]))) * 0.01
+	airTemp := float32(int16(binary.LittleEndian.Uint16(data[4:6]))) * 0.01
+
+	// Air pressure (8-bit, scaled to 500-1100 hPa)
+	airPressure := float32(data[6])*SCALING_FACTOR_PRESSURE + 500
+
+	// Light intensity (8-bit MSB, scaled to 0-120000 lux)
+	lightIntensity := float32(data[7]) * SCALING_FACTOR_LIGHT * 256
+
+	return CANFrameData{
 		SoilMoisture:    soilMoisture,
+		AirHumidity:     airHumidity,
 		LightIntensity:  lightIntensity,
-		SoilTemperature: float32(soilTemp),
-		AirTemperature:  float32(airTemp),
-		AirHumidity:     float32(airHum),
-		AirPressure:     float32(airPressure),
+		SoilTemperature: soilTemp,
+		AirTemperature:  airTemp,
+		AirPressure:     airPressure,
+	}, nil
+}
+
+func sendCANDataToServer(addressStr string, data CANFrameData) {
+	ts := time.Now().Format(time.RFC3339)
+
+	payload := SensorData{
+		Timestamp:       ts,
+		SoilMoisture:    int(data.SoilMoisture),
+		AirHumidity:     int(data.AirHumidity),
+		LightIntensity:  data.LightIntensity,
+		SoilTemperature: data.SoilTemperature,
+		AirTemperature:  data.AirTemperature,
+		AirPressure:     data.AirPressure,
 	}
-	jsonValue, err := json.Marshal(dataToSend)
+
+	jsonValue, err := json.Marshal(payload)
 	if err != nil {
-		log.Fatal(err)
-	}
-	resp, err := client.Post(addressStr, "application/json", bytes.NewBuffer(jsonValue))
-	if err != nil {
-		log.Println("Error sending data to server:", err)
+		log.Println("JSON marshal error:", err)
 		return
 	}
-	defer resp.Body.Close() // Ensure the response body is closed
+
+	resp, err := client.Post(addressStr, "application/json", bytes.NewBuffer(jsonValue))
+	if err != nil {
+		log.Println("HTTP post error:", err)
+		return
+	}
+	defer resp.Body.Close()
+
 	if resp.StatusCode != http.StatusOK {
-		log.Println("Server responded with non-OK status:", resp.Status)
+		log.Println("Server error:", resp.Status)
 	}
 }
