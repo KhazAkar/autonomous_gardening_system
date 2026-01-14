@@ -34,7 +34,14 @@
 
 /* CAN configuration */
 #define CAN_DEVICE "CAN_0"
-#define CAN_SPEED 125000  // 125 kbps
+#define CAN_SPEED 500000
+#define CAN_ID 0x200
+
+/* Sensor calibration values (from Arduino code) */
+#define SOIL_MOISTURE_MIN 275  // Wet (glass of water)
+#define SOIL_MOISTURE_MAX 687  // Dry (air)
+#define PHOTO_LIGHT_MIN 4
+#define PHOTO_LIGHT_MAX 1017
 
 /* CAN message structure matching your Go decoder */
 struct CANFrame {
@@ -51,7 +58,7 @@ static int read_scaled_adc_value(const struct device *dev, int minVal, int maxVa
 {
     uint16_t sum = 0;
     int ret;
-    
+
     /* Average 10 readings */
     for (int i = 0; i < 10; i++) {
         uint16_t raw_value;
@@ -62,7 +69,7 @@ static int read_scaled_adc_value(const struct device *dev, int minVal, int maxVa
             .buffer_size = sizeof(raw_value),
             .calibrate = false,
         };
-        
+
         ret = adc_read(dev, &sequence);
         if (ret < 0) {
             printk("ADC read error: %d\n", ret);
@@ -71,9 +78,9 @@ static int read_scaled_adc_value(const struct device *dev, int minVal, int maxVa
         sum += raw_value;
         k_msleep(10);
     }
-    
+
     uint16_t avg_value = sum / 10;
-    
+
     /* Map the raw value to percentage (inverted for soil moisture) */
     int percent = 100 - ((avg_value - minVal) * 100) / (maxVal - minVal);
     return CLAMP(percent, 0, 100);
@@ -84,8 +91,7 @@ static int read_scaled_adc_value(const struct device *dev, int minVal, int maxVa
 /* I2C sensor reading functions */
 static int read_aht20(const struct device *i2c_dev, uint8_t *humidity, int16_t *temp)
 {
-    // Placeholder for AHT20 I2C communication
-    // In a real implementation, you would use I2C APIs to read from AHT20
+    // TODO: Implement actual I2C communication with AHT20
     *humidity = 50; // Placeholder
     *temp = 2500;   // Placeholder: 25.00°C
     return 0;
@@ -93,16 +99,14 @@ static int read_aht20(const struct device *i2c_dev, uint8_t *humidity, int16_t *
 
 static int read_bmp280(const struct device *i2c_dev, uint8_t *pressure)
 {
-    // Placeholder for BMP280 I2C communication
-    // In a real implementation, you would use I2C APIs to read from BMP280
+    // TODO: Implement actual I2C communication with BMP280
     *pressure = 127; // Placeholder: ~850 hPa
     return 0;
 }
 
 static int read_ds18b20(const struct device *gpio_dev, int16_t *temp)
 {
-    // Placeholder for DS18B20 1-Wire communication
-    // In a real implementation, you would use 1-Wire APIs to read from DS18B20
+    // TODO: Implement actual 1-Wire communication with DS18B20
     *temp = 2500; // Placeholder: 25.00°C
     return 0;
 }
@@ -149,12 +153,6 @@ void main(void)
         printk("Failed to initialize all devices\n");
         return;
     }
-
-    /* Sensor calibration values (from Arduino code) */
-    #define SOIL_MOISTURE_MIN 275  // Wet (glass of water)
-    #define SOIL_MOISTURE_MAX 687  // Dry (air)
-    #define PHOTO_LIGHT_MIN 4
-    #define PHOTO_LIGHT_MAX 1017
 
     /* Configure CAN using Zephyr MCP2515 driver */
     ret = can_set_mode(can_dev, CAN_NORMAL_MODE);
@@ -209,7 +207,7 @@ void main(void)
 
         /* Send CAN message using Zephyr CAN API */
         struct zcan_frame can_msg;
-        can_msg.id = 0x200;
+        can_msg.id = CAN_ID;
         can_msg.dlc = sizeof(frame);
         memcpy(can_msg.data, &frame, sizeof(frame));
 
