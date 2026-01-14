@@ -53,3 +53,49 @@
 &can0 {
     status = "okay";
 };
+
+/* I2C configuration for AHT20 and BMP280 sensors */
+&i2c0 {
+    status = "okay";
+    clock-frequency = <I2C_BITRATE_STANDARD>;
+    
+    /* AHT20 Temperature and Humidity Sensor */
+    aht20@38 {
+        compatible = "aosong,aht20";
+        reg = <0x38>;
+        label = "AHT20";
+        status = "okay";
+    };
+    
+    /* BMP280 Pressure Sensor */
+    bmp280@76 {
+        compatible = "bosch,bmp280";
+        reg = <0x76>;
+        label = "BMP280";
+        status = "okay";
+    };
+};
+
+/* 1-Wire configuration for DS18B20 sensor */
+&gpio0 {
+    status = "okay";
+    
+    /* DS18B20 Temperature Sensor on GPIO pin */
+    ds18b20_gpio: ds18b20_gpio {
+        gpio-pin = <10>; /* Example pin, adjust based on your wiring */
+        gpio-flags = <GPIO_ACTIVE_HIGH>;
+        label = "DS18B20_GPIO";
+    };
+};
+
+/* Enable 1-Wire bus */
+&w1 {
+    status = "okay";
+    
+    ds18b20@0 {
+        compatible = "maxim,ds18b20";
+        reg = <0>;
+        label = "DS18B20";
+        status = "okay";
+    };
+};
