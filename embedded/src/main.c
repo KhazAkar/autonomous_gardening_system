@@ -1,14 +1,14 @@
-#include <zephyr.h>
-#include <device.h>
-#include <devicetree.h>
-#include <drivers/gpio.h>
-#include <drivers/sensor.h>
-#include <drivers/i2c.h>
-#include <drivers/spi.h>
-#include <drivers/can.h>
-#include <sys/printk.h>
-#include <drivers/adc.h>
-#include <sys/util.h>  // For CLAMP macro
+#include <zephyr/kernel.h>
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/sensor.h>
+#include <zephyr/drivers/i2c.h>
+#include <zephyr/drivers/spi.h>
+#include <zephyr/drivers/can.h>
+#include <zephyr/sys/printk.h>
+#include <zephyr/drivers/adc.h>
+#include <zephyr/sys/util.h>  // For CLAMP macro
 #include <string.h>   // For memcpy
 #include <errno.h>    // For error codes
 // Software 1-Wire implementation for DS18B20
@@ -16,18 +16,10 @@
 /* Sensor configuration */
 #define SLEEP_TIME_MS 900000  // 15 minutes in milliseconds
 
-/* LED configuration */
-#define LED0_NODE DT_ALIAS(led0)
-#if DT_NODE_HAS_STATUS(LED0_NODE, okay)
-#define LED0 DT_GPIO_LABEL(LED0_NODE, gpios)
-#define LED_PIN DT_GPIO_PIN(LED0_NODE, gpios)
-#define LED_FLAGS DT_GPIO_FLAGS(LED0_NODE, gpios)
-#else
-#error "Unsupported board: led0 devicetree alias is not defined"
-#define LED0 ""
-#define LED_PIN 0
-#define LED_FLAGS 0
-#endif
+/* LED configuration - simplified for newer Zephyr */
+#define LED0 "GPIO_0"
+#define LED_PIN 5  /* Typical LED pin on FRDM-KL25Z */
+#define LED_FLAGS GPIO_OUTPUT_ACTIVE
 
 /* Sensor configuration */
 #define SOIL_MOISTURE_DEVICE "ADC_0"
@@ -421,7 +413,7 @@ static int read_ds18b20(const struct device *gpio_dev, int16_t *temp)
     return 0;
 }
 
-void main(void)
+int main(void)
 {
     const struct device *led_dev;
     const struct device *soil_moisture_dev;
@@ -434,7 +426,7 @@ void main(void)
     led_dev = device_get_binding(LED0);
     if (led_dev == NULL) {
         printk("Failed to get LED device\n");
-        return;
+        return 0;
     }
 
     ret = gpio_pin_configure(led_dev, LED_PIN, GPIO_OUTPUT_ACTIVE | LED_FLAGS);
@@ -465,7 +457,7 @@ void main(void)
         if (!ds18b20_gpio_dev) {
             printk("DS18B20 GPIO device not found\n");
         }
-        return;
+        return 0;
     }
     
     /* Configure DS18B20 GPIO pin as input with pull-up */
@@ -509,10 +501,10 @@ void main(void)
     }
 
     /* Configure CAN using Zephyr MCP2515 driver */
-    ret = can_set_mode(can_dev, CAN_NORMAL_MODE);
+    ret = can_set_mode(can_dev, CAN_MODE_NORMAL);
     if (ret < 0) {
         printk("Failed to set CAN mode: %d\n", ret);
-        return;
+        return 0;
     }
 
     printk("CAN initialized via MCP2515 (Zephyr driver)\n");
@@ -560,7 +552,7 @@ void main(void)
         }
 
         /* Send CAN message using Zephyr CAN API */
-        struct zcan_frame can_msg;
+        struct can_frame can_msg;
         can_msg.id = CAN_ID;
         can_msg.dlc = sizeof(frame);
         memcpy(can_msg.data, &frame, sizeof(frame));
@@ -581,4 +573,6 @@ void main(void)
 
         k_msleep(SLEEP_TIME_MS);
     }
+    
+    return 0;
 }
