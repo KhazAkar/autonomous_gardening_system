@@ -1,0 +1,55 @@
+/*
+ * MCP2515 CAN Controller Device Tree Overlay for FRDM-KL25Z
+ * 
+ * This overlay configures the MCP2515 CAN controller connected via SPI
+ * to the FRDM-KL25Z board.
+ */
+
+/* Add SPI0 controller definition (not present in base KL25Z DTS) */
+&{
+    spi0: spi@40076000 {
+        compatible = "nxp,kinetis-spi";
+        #address-cells = <1>;
+        #size-cells = <0>;
+        reg = <0x40076000 0x1000>;
+        interrupts = <10 0>;
+        clocks = <&sim KINETIS_SIM_BUS_CLK 0x1034 12>;
+        label = "SPI_0";
+        status = "okay";
+        
+        /* SPI pin configuration for Arduino D10-D13 */
+        pinctrl-0 = <&SPI0_PCS0_PTD0 &SPI0_SCK_PTD1 &SPI0_MOSI_PTD2 &SPI0_MISO_PTD3>;
+    };
+};
+
+&spi0 {
+    status = "okay";
+    cs-gpios = <&gpiod 0 GPIO_ACTIVE_LOW>; /* CS on PTD0 (Arduino D10) */
+    
+    can0: can@0 {
+        compatible = "microchip,mcp2515";
+        reg = <0>; /* SPI chip select 0 */
+        spi-max-frequency = <8000000>; /* 8 MHz (MCP2515 max with 16MHz crystal) */
+        interrupt-parent = <&gpiod>;
+        interrupts = <1 IRQ_TYPE_EDGE_FALLING>; /* INT on PTD1 (Arduino D11) */
+        status = "okay";
+        
+        /* MCP2515 configuration */
+        clock-frequency = <8000000>; /* 8 MHz oscillator */
+        xceiver-supply = <&reg_3v3>; /* 3.3V power supply */
+        
+        /* CAN bus timing for 500 kbps */
+        /* TQ = 2*(BRP+1)/Fosc = 2*(0+1)/8MHz = 0.25us */
+        /* Bit time = 8*TQ = 2us, Bit rate = 500kbps */
+        can-timing = <
+            0x00  /* CNF1: SJW=1, BRP=0 */
+            0x92  /* CNF2: BTLMODE=1, SAM=0, PHSEG1=3, PRSEG=1 */
+            0x03  /* CNF3: PHSEG2=3 */
+        >;
+    };
+};
+
+/* Enable CAN bus support */
+&can0 {
+    status = "okay";
+};
