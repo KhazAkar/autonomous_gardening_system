@@ -96,7 +96,7 @@ static void w1_write_bit(const struct device *gpio_dev, int pin, int bit)
         /* Write 1: release bus after 1us, device samples after 15us */
         k_usleep(1);
         gpio_pin_configure(gpio_dev, pin, GPIO_INPUT);
-        k_usleep(60);
+        k_usleep(15);
     } else {
         /* Write 0: keep bus low for 60us */
         k_usleep(60);
@@ -154,7 +154,6 @@ static int read_ds18b20_software(const struct device *gpio_dev, int pin, int16_t
     /* Reset bus */
     ret = w1_reset(gpio_dev, pin);
     if (ret < 0) {
-        printk("DS18B20: No device detected\n");
         return ret;
     }
 
@@ -170,7 +169,6 @@ static int read_ds18b20_software(const struct device *gpio_dev, int pin, int16_t
     /* Reset bus again */
     ret = w1_reset(gpio_dev, pin);
     if (ret < 0) {
-        printk("DS18B20: No device detected after conversion\n");
         return ret;
     }
 
@@ -187,7 +185,6 @@ static int read_ds18b20_software(const struct device *gpio_dev, int pin, int16_t
 
     /* Verify CRC (simple check) */
     if (scratchpad[8] != 0) { /* Simple CRC check */
-        printk("DS18B20: CRC error\n");
         return -EIO;
     }
 
@@ -202,10 +199,6 @@ static int read_ds18b20_software(const struct device *gpio_dev, int pin, int16_t
         *temp = (int16_t)(0xFFFF - *temp + 1);
         *temp = -*temp;
     }
-
-    printk("DS18B20: Temperature: %d.%02d°C\n",
-           *temp / 100, *temp % 100);
-
     return 0;
 }
 
@@ -219,7 +212,6 @@ static int read_aht20(const struct device *i2c_dev, uint8_t *humidity, int16_t *
     /* Send measurement command */
     ret = i2c_write(i2c_dev, cmd, sizeof(cmd), AHT20_I2C_ADDR);
     if (ret < 0) {
-        printk("AHT20: Failed to send measurement command: %d\n", ret);
         return ret;
     }
 
@@ -229,13 +221,11 @@ static int read_aht20(const struct device *i2c_dev, uint8_t *humidity, int16_t *
     /* Read the result */
     ret = i2c_read(i2c_dev, data, sizeof(data), AHT20_I2C_ADDR);
     if (ret < 0) {
-        printk("AHT20: Failed to read data: %d\n", ret);
         return ret;
     }
 
     /* Check status byte (data[0]) - bit 7 should be 0 for busy, bit 3 should be 1 for calibrated */
     if ((data[0] & 0x80) || !(data[0] & 0x08)) {
-        printk("AHT20: Sensor not ready or not calibrated\n");
         return -EIO;
     }
 
@@ -264,7 +254,6 @@ static int read_bmp280(const struct device *i2c_dev, uint8_t *pressure)
     uint8_t reg = BMP280_REG_DATA;
     ret = i2c_write_read(i2c_dev, BMP280_I2C_ADDR, &reg, 1, data, 3);
     if (ret < 0) {
-        printk("BMP280: Failed to read pressure data: %d\n", ret);
         return ret;
     }
 
@@ -337,7 +326,7 @@ void main(void)
     }
 
     set_led_status(red_led_dev, green_led_dev, false);  /* GREEN ON, RED OFF */
-    k_msleep(500);
+    k_msleep(50);
 
 
     i2c_dev = device_get_binding(I2C_DEVICE);
@@ -358,5 +347,47 @@ void main(void)
 		gpio_pin_set(red_led_dev, RED_LED_PIN, (int)led_is_on);
 		led_is_on = !led_is_on;
 		k_msleep(SLEEP_TIME_MS);
+
+		struct CANFrame frame = {0};
+        bool can_error = false;
+
+        /* Read DS18B20 temperature (software 1-Wire) */
+        ret = read_ds18b20_software(w1_gpio_dev, 10, &frame.soilTemp); /* PTD10 */
+        if (ret < 0) {
+            frame.soilTemp = 2500; // Default: 25.00°C
+        }
+
+        /* Read AHT20 humidity and temperature */
+        ret = read_aht20(i2c_dev, &frame.airHumidity, &frame.airTemp);
+        if (ret < 0) {
+            frame.airHumidity = 50; // Default humidity
+            frame.airTemp = 2500;   // Default: 25.00°C
+        }
+
+        /* Read BMP280 pressure */
+        ret = read_bmp280(i2c_dev, &frame.airPressure);
+        if (ret < 0) {
+            frame.airPressure = 127; // Default: ~850 hPa
+        }
+
+        /* For now, use default values for soil moisture and light intensity */
+        /* These would be read from ADC in a full implementation */
+        frame.soilMoisture = 50; // Default: 50%
+        frame.lightIntensity = 128; // Default: 50%
+
+        /* Send CAN message using Zephyr CAN API */
+        struct zcan_frame can_msg;
+        can_msg.id = CAN_ID;
+        can_msg.dlc = sizeof(frame);
+        memcpy(can_msg.data, &frame, sizeof(frame));
+
+        ret = can_send(can_dev, &can_msg, K_FOREVER, NULL, NULL);
+        if (ret < 0) {
+            can_error = true;
+        }
+        /* Update LED status based on CAN transmission */
+        set_led_status(red_led_dev, green_led_dev, can_error);
+
+        k_msleep(SLEEP_TIME_MS);
 	}
 }
